@@ -99,6 +99,13 @@ install -m 755 deploy/ktx-update/ktx-update /usr/local/libexec/ktx-update
 install -m 755 deploy/ssh-guard/ktx-ssh-guard /usr/local/libexec/ktx-ssh-guard
 install -m 644 deploy/systemd/*.service deploy/systemd/*.path deploy/systemd/*.timer /etc/systemd/system/
 
+# Keep the journal across reboots: the boot before an outage is usually the only
+# evidence of what broke, and volatile logs throw it away. journald creates the
+# directory itself only on some builds, so make it here.
+install -d -m 2755 -o root -g systemd-journal /var/log/journal
+install -d /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=persistent\n' >/etc/systemd/journald.conf.d/99-ktx-persistent.conf
+
 # First install: use the binaries given on the command line.
 if [ ! -e /opt/ktx/current ]; then
 	if [ $# -ne 2 ]; then

@@ -2,12 +2,28 @@
 # ktx-ssh-guard: SSH only over the tailnet while Tailscale is healthy, and
 # open on every interface when it isn't.
 #
+# "Healthy" means two things, and both must hold to keep SSH closed:
+#
+#   1. tailscaled is running, logged in, and holds a tailnet address; and
+#   2. the tunnel carries traffic: an ICMP echo sent through tailscale0 to a
+#      peer the netmap reports online gets an answer.
+#
+# The second check is not redundant. A daemon can report "Running" while the
+# tunnel passes nothing, which makes the tailnet useless and every service on
+# it unreachable while all the obvious checks look fine. That is what happened
+# on 2026-12-04: tailscale 1.106.3 against Headscale 0.29.7 (upstream issue
+# juanfont/headscale#3724) built hybrid WireGuard handshakes that older peers
+# never answered. tailscaled said Running, `tailscale ping` answered over disco
+# (a separate userspace path), and this guard dutifully kept public SSH shut
+# while the box was unreachable from anywhere.
+#
 # It works as a dead man's switch. The nftables rule that drops SSH from
 # outside the tailnet only matches while the set "tailnet_up" holds the SSH
 # port, and that entry expires after $TTL. This script (run every 30s by
 # ktx-ssh-guard.timer) renews it only while Tailscale is healthy. So SSH
 # opens up again when:
 #   - Tailscale is down, logged out, or has no tailnet address (within 30s),
+#   - the tunnel stops passing traffic (within 30s),
 #   - this script, its timer, or systemd stop running (within $TTL),
 #   - the machine boots (the set starts empty until the first check passes).
 set -euo pipefail
@@ -32,27 +48,72 @@ table inet ktx_ssh_guard {
 EOF
 fi
 
-healthy() {
+daemon_healthy() {
 	systemctl is-active --quiet tailscaled.service &&
 		tailscale status --json 2>/dev/null | jq -e '.BackendState == "Running"' >/dev/null &&
 		ip -4 -o addr show dev tailscale0 2>/dev/null | grep -q ' inet 100\.'
 }
 
-if healthy; then
+# Peers worth probing: the ones the netmap still believes are online, taking
+# their IPv4 tailnet address. Offline peers are skipped, since a peer that is
+# genuinely asleep says nothing about the tunnel.
+#
+# KTX_SSH_GUARD_PROBE_IPS overrides the list; it exists so the failure path can
+# be exercised on a healthy box (probe an unroutable address and watch SSH open)
+# without breaking a real tunnel to test it.
+probe_targets() {
+	if [ -n "${KTX_SSH_GUARD_PROBE_IPS:-}" ]; then
+		# shellcheck disable=SC2086 # word splitting is intended here
+		printf '%s\n' ${KTX_SSH_GUARD_PROBE_IPS}
+		return 0
+	fi
+	tailscale status --json 2>/dev/null |
+		jq -r '[.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[]? |
+			select(type == "string" and startswith("100."))] | .[0:3] | .[]' 2>/dev/null ||
+		true
+}
+
+# No online peers to probe is not evidence the tunnel is broken: a quiet
+# tailnet of sleeping laptops looks exactly like that. Trust the daemon then.
+tunnel_carries_traffic() {
+	local targets ip
+	targets=$(probe_targets)
+	if [ -z "$targets" ]; then
+		return 0
+	fi
+	# shellcheck disable=SC2086 # word splitting is intended here
+	for ip in $targets; do
+		if ping -c 1 -W 2 -I tailscale0 "$ip" >/dev/null 2>&1; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+if ! daemon_healthy; then
+	now=open
+	why="Tailscale is not healthy"
+elif ! tunnel_carries_traffic; then
+	now=open
+	why="Tailscale reports healthy but the tunnel is passing no traffic"
+else
+	now=tailnet-only
+	why="Tailscale is healthy"
+fi
+
+if [ "$now" = tailnet-only ]; then
 	nft -f - <<EOF
 flush set inet ktx_ssh_guard tailnet_up
 add element inet ktx_ssh_guard tailnet_up { $PORT timeout $TTL }
 EOF
-	now=tailnet-only
 else
 	nft flush set inet ktx_ssh_guard tailnet_up
-	now=open
 fi
 
 if [ "$now" != "$(cat $STATE 2>/dev/null || true)" ]; then
 	case $now in
-	open) echo "Tailscale is not healthy: SSH is open on all interfaces" ;;
-	*) echo "Tailscale is healthy: SSH only over the tailnet" ;;
+	open) echo "$why: SSH is open on all interfaces" ;;
+	*) echo "$why: SSH only over the tailnet" ;;
 	esac
 	echo "$now" >$STATE
 fi

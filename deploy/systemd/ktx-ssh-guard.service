@@ -5,12 +5,14 @@ Description=Close public SSH while Tailscale is healthy
 Type=oneshot
 ExecStart=/usr/local/libexec/ktx-ssh-guard
 
-# Only needs to change firewall rules and ask tailscaled for its state.
+# Only needs to change firewall rules, ask tailscaled for its state, and send
+# an ICMP echo through tailscale0 to prove the tunnel carries traffic (AF_INET
+# socket, CAP_NET_RAW; NoNewPrivileges rules out setuid ping).
 # If this sandbox ever breaks the guard, it fails open (SSH stays reachable).
 ProtectSystem=strict
 ReadWritePaths=/run
-CapabilityBoundingSet=CAP_NET_ADMIN
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true

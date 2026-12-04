@@ -457,19 +457,29 @@ What `internal_dns` touches, and what it doesn't:
 3. Logs: `journalctl -u ktx-update`.
 
 **SSH guard:** public SSH (port 22) is dropped by an nftables rule while Tailscale is healthy. SSH over the tailnet always works.
-- **How it works:** the rule is a dead man's switch. It only applies while a set entry exists, and that entry expires after 3 minutes. `ktx-ssh-guard.timer` renews it every 30s, but only while `tailscaled` is running, logged in, and has a tailnet address.
+- **How it works:** the rule is a dead man's switch. It only applies while a set entry exists, and that entry expires after 3 minutes. `ktx-ssh-guard.timer` renews it every 30s, but only while Tailscale is healthy, which means both of these hold:
+  - `tailscaled` is running, logged in, and has a tailnet address; and
+  - the tunnel carries traffic: an ICMP echo sent through `tailscale0` to a peer the netmap reports online gets an answer.
+
+  The second check exists because the daemon can report `Running` while the tunnel passes nothing. On 2026-12-04 the box was unreachable for about 20 hours: Tailscale 1.106.3 against Headscale 0.29.7 built post-quantum hybrid handshakes that older peers never answered (Headscale issue #3724, fixed in 0.29.8). `tailscaled` said `Running`, `tailscale ping` answered over disco, and the old daemon-only check kept public SSH shut on a box nothing could reach. `tailscale` is pinned to the last good version in `/etc/dnf/dnf.conf` (`exclude=tailscale`) until the Headscale server is upgraded.
 - **When public SSH opens again:**
   - within about 30s of Tailscale going down;
+  - within about 30s of the tunnel stopping carrying traffic;
   - within 3 minutes if the guard itself stops running;
-  - at boot, until Tailscale is up.
-- **Tested on the box:** stopping `tailscaled` opened public SSH after about 38s, and starting it closed public SSH again. Stopping the guard opened public SSH once the entry expired.
-- **Check it:** `nft list table inet ktx_ssh_guard` and `journalctl -u ktx-ssh-guard`.
+  - at boot, until the first health check passes.
+- **Few online peers:** with nothing worth probing, the guard trusts the daemon rather than opening SSH, since a quiet tailnet of sleeping laptops looks the same as a broken one.
+- **Testing the failure path** without breaking a real tunnel: `KTX_SSH_GUARD_PROBE_IPS=192.0.2.1 /usr/local/libexec/ktx-ssh-guard` overrides the probe targets, so an unroutable address stands in for a dead tunnel and SSH opens.
+- **Tested on the box:** stopping `tailscaled` opened public SSH after about 38s, and starting it closed public SSH again. Stopping the guard opened public SSH once the entry expired. After the change, a healthy tunnel keeps SSH closed and an unroutable probe target opens it with the reason logged.
+- **Check it:** `nft list table inet ktx_ssh_guard`, `cat /run/ktx-ssh-guard.state` and `journalctl -u ktx-ssh-guard`.
 - **Last resort if both paths fail:** the Hetzner web console.
 
 **Automatic updates:**
 - **OS:** dnf-automatic installs all updates daily (06:00 UTC, plus up to an hour of random delay) and reboots when an update needs it.
+- **`tailscale` is pinned** with `exclude=tailscale` in `/etc/dnf/dnf.conf`. Taking 1.106.3 broke the tunnel against the older Headscale server (see the SSH guard above). Remove the pin once `headscale.duti.dev` runs 0.29.8 or newer.
 - **After a reboot**, everything comes back on its own: Tailscale, the SSH guard, Caddy (which retries until the tailnet address exists), brain-server and the timers. Tested with a real reboot.
 - **Caddy and Go dependencies** are separate: Dependabot opens weekly PRs. Merge them, then publish a release.
+
+**Logs:** the journal is meant to persist across reboots (`Storage=persistent` in `/etc/systemd/journald.conf.d/`, and `/var/log/journal` created before the first boot). The boot before an outage is usually the only evidence of what broke, and volatile logs throw it away. `journalctl -b -1` reads the previous boot.
 
 **Setting up a new box:** copy the repo to it and run `deploy/install.sh <brain-server> <caddy>` as root, with binaries from a release or from `go build`. Then add the Cloudflare token and the data-repo key. The script is safe to re-run.
 

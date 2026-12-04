@@ -92,8 +92,8 @@ UI checks without a passkey: write a throwaway test (not committed) that calls `
 
 - AlmaLinux 10 aarch64 (Hetzner), hostname melzi-i1, tailnet 100.64.0.14, reachable only over Tailscale. SELinux permissive.
 - `https://brain.internal.melzi.dev` → Caddy → 127.0.0.1:8080. `https://id.internal.melzi.dev` → Pocket ID (Podman quadlet, no network, Unix socket, auto-update). Wildcard cert via Cloudflare DNS; `internal_dns` publishes records for sites in `/etc/caddy/Caddyfile.d/`.
-- Paths: working copy `/var/lib/ktx/company-brain`, state `/var/lib/ktx/state.db` (run sqlite as `sudo -u ktx`), env `/etc/ktx/brain-server.env`, logs `journalctl -u brain-server`.
-- Services are sandboxed systemd units (brain-server runs as `ktx`). SSH guard opens SSH only if Tailscale is down; dnf-automatic applies updates and reboots when needed; Pocket ID DB backed up daily to `/var/backups/pocket-id`.
+- Paths: working copy `/var/lib/ktx/company-brain`, state `/var/lib/ktx/state.db` (run sqlite as `sudo -u ktx`), env `/etc/ktx/brain-server.env`, logs `journalctl -u brain-server`. The journal is configured persistent (`/etc/systemd/journald.conf.d/`), so `journalctl -b -1` can read the boot before an outage.
+- Services are sandboxed systemd units (brain-server runs as `ktx`). SSH guard opens SSH only if Tailscale is down **or its tunnel passes no traffic**: `healthy()` checks `tailscaled` state *and* an ICMP echo through `tailscale0` to an online peer, because a daemon can say `Running` while the tunnel carries nothing (that happened on 2026-12-04 and locked us out for 20 hours). Its unit therefore needs `AF_INET` and `CAP_NET_RAW`; `KTX_SSH_GUARD_PROBE_IPS` overrides the probe targets so the failure path can be tested. dnf-automatic applies updates and reboots when needed, with `tailscale` excluded (`exclude=tailscale` in `/etc/dnf/dnf.conf`); Pocket ID DB backed up daily to `/var/backups/pocket-id`.
 - Pocket ID: groups `melzi` (may use ktx) and `ktx-admins`. Invite people with `pocket-id-provision invite <user> <email> [--admin]` on the box.
 - Production tests: create a temporary user/token directly in state.db, test, then delete it and anything it created (a test calendar needs a removal commit in company-brain). Never create tokens on real users' accounts.
 
@@ -112,6 +112,8 @@ UI checks without a passkey: write a throwaway test (not committed) that calls `
 
 ## Open items
 
+- Upgrade `headscale.duti.dev` to 0.29.8 or newer (fixes juanfont/headscale#3724: peers were sent the viewer's capability version, so 1.106 clients sent post-quantum hybrid handshakes that 1.104 peers never answered). Then drop `exclude=tailscale` and allow 1.106.x.
+- journald on the box accepts `Storage=persistent` but still writes only `/run/log/journal` (systemd 257, AlmaLinux 10); settings like `RuntimeMaxUse` do apply, and `Storage=none` changes nothing either. `/var/log/journal` now exists and the value is fixed, so check `journalctl --list-boots` after the next reboot; if it is still volatile, fall back to rsyslog.
 - Cut a release so the box runs CI builds.
 - SELinux to enforcing (check `ausearch -m avc` first).
 - Antonio will remove the agent's root SSH key from the box.
