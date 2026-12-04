@@ -475,7 +475,7 @@ What `internal_dns` touches, and what it doesn't:
 
 **Automatic updates:**
 - **OS:** dnf-automatic installs all updates daily (06:00 UTC, plus up to an hour of random delay) and reboots when an update needs it.
-- **`tailscale` is pinned** with `exclude=tailscale` in `/etc/dnf/dnf.conf`. Taking 1.106.3 broke the tunnel against the older Headscale server (see the SSH guard above). Remove the pin once `headscale.duti.dev` runs 0.29.8 or newer.
+- **Keep the client and the coordination server in step.** This tailnet runs on Headscale (`headscale.duti.dev`), so a `tailscale` upgrade is only safe once that server supports it: 1.106.3 against 0.29.7 sent post-quantum hybrid handshakes that older peers never answered, and took the box off the tailnet for about a day (Headscale issue #3724; fixed in 0.29.8, which the box runs against successfully). If an upgrade does this again, `dnf -y downgrade 'tailscale-<last good version>'` plus `exclude=tailscale` in `/etc/dnf/dnf.conf` gets the tunnel back, and the SSH guard opens public SSH while it is down.
 - **After a reboot**, everything comes back on its own: Tailscale, the SSH guard, Caddy (which retries until the tailnet address exists), brain-server and the timers. Tested with a real reboot.
 - **Caddy and Go dependencies** are separate: Dependabot opens weekly PRs. Merge them, then publish a release.
 
