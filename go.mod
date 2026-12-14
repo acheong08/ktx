@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	charm.land/fantasy v0.48.1
 	github.com/a-h/templ v0.3.1118
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723
 	github.com/emersion/go-webdav v0.7.1-0.20261113135801-bf63772263e6
 	github.com/go-jose/go-jose/v4 v4.1.9
